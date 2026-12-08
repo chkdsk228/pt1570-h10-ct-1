@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MIT
+# Test builds only: no Releases, tags, or pushes of build logs.
+name: Build PT1570-H10-CT test firmware
+
+on:
+  push:
+    branches:
+      - test/pt1570-h10-ct-2p5g
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
+  CCACHE_MAXSIZE: 4G
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+jobs:
+  build:
+    name: Build PT1570-H10-CT (${{ github.ref_name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    if: github.ref == 'refs/heads/test/pt1570-h10-ct-2p5g'
+    steps:
+      - name: Checkout exact build revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show runner
+        run: |
+          echo "系统: $(uname -a)"
+          echo "CPU: $(nproc) 核"
+          free -h
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/.ghcup /opt/az /usr/share/swift 2>/dev/null || true
+          sudo docker image prune --all --force 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=5 && \
+            sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 \
+              asciidoc autoconf automake autopoint binutils bison build-essential \
+              bzip2 ccache clang cmake cpio curl device-tree-compiler dwarves flex gawk \
+              gettext git g++-multilib gcc-multilib gperf help2man intltool \
+              libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+              libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+              libtool libyaml-dev lld llvm ninja-build p7zip-full pahole patch pkgconf \
+              python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+              qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+              uglifyjs unzip wget xmlto xxd zlib1g-dev zstd && exit 0
+            echo "apt-get attempt ${attempt} failed, retrying..." >&2
+            sleep 5
+          done
+          exit 1
+
+      - name: Install Rust toolchain
+        run: |
+          # rtl9617c-pon-control 用 host cargo 交叉编译 OMCI 静态库，
+          # Makefile 会从 ~/.cargo/bin 或 PATH 中查找 cargo。
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain stable
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-unknown-linux-musl
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+          rustc --version
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: pt1570-ct-test-ccache-${{ runner.os }}-${{ hashFiles('configs/pt1570-h10-ct.config', 'feeds.conf.default') }}-${{ github.sha }}
+          restore-keys: |
+            pt1570-ct-test-ccache-${{ runner.os }}-${{ hashFiles('configs/pt1570-h10-ct.config', 'feeds.conf.default') }}-
+
+      - name: Configure
+        run: |
+          cp configs/pt1570-h10-ct.config .config
+          make defconfig
+          for symbol in TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1570_h10_ct_2p5g TARGET_ROOTFS_INITRAMFS TARGET_ROOTFS_SQUASHFS; do
+            grep -qx "CONFIG_$symbol=y" .config || { echo "Missing CONFIG_$symbol=y" >&2; exit 1; }
+          done
+
+      - name: Download package sources
+        run: make download -j8 || make download -j1 V=s
+
+      - name: Compile firmware
+        shell: bash
+        run: |
+          set -o pipefail
+          [ -x staging_dir/host/bin/ccache ] && staging_dir/host/bin/ccache -z || true
+          # V=s：OpenWrt 默认简洁输出会把失败原因吞掉，这里打开完整命令与报错
+          make -j"$(nproc)" V=s 2>&1 | tee build.log || {
+            {
+              echo "=== 提取的错误行 ==="
+              grep -nE "Error [0-9]+|error:|\*\*\*|No rule to make target|is missing|No space left|undefined reference|Cannot|failed" \
+                build.log | tail -120 || true
+              echo
+              echo "=== build.log 末尾 300 行 ==="
+              tail -300 build.log
+              echo
+              echo "=== bin 目录结构 ==="
+              find bin -maxdepth 4 2>/dev/null | head -80 || true
+              echo
+              echo "=== 关键 .config 行 ==="
+              grep -E "^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE|DEVICE_)|^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk)" \
+                .config 2>/dev/null | head -40 || true
+              echo
+              echo "=== logs/ 明细（BUILD_LOG） ==="
+              find logs -name '*.txt' 2>/dev/null | head -40 || true
+            } > ci-diag.txt 2>&1
+            cat ci-diag.txt >&2
+            exit 1
+          }
+
+      - name: Collect firmware
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          if [ ! -d bin/targets/rtl9617c/generic ]; then
+            echo "ERROR: bin/targets/rtl9617c/generic 不存在 —— 镜像阶段没有产出任何文件" >&2
+            echo "=== bin 目录结构（用于判断编译停在哪一步） ===" >&2
+            find bin -maxdepth 4 2>/dev/null | head -60 >&2 || true
+            echo "=== build.log 末尾 200 行 ===" >&2
+            tail -200 build.log 2>/dev/null >&2 || true
+            exit 1
+          fi
+          shopt -s nullglob
+          target=bin/targets/rtl9617c/generic
+          sysupgrade=("$target"/*youhua_pt1570_h10_ct_2p5g*squashfs-sysupgrade.itb)
+          recovery=("$target"/*youhua_pt1570_h10_ct_2p5g*initramfs-recovery.itb)
+          if [[ ${#sysupgrade[@]} != 1 || ${#recovery[@]} != 1 ]]; then
+            echo "Expected exactly one CT sysupgrade and one recovery image" >&2
+            ls -l "$target" >&2
+            exit 1
+          fi
+          test -s "${sysupgrade[0]}"
+          test -s "${recovery[0]}"
+          STAMP="$(TZ=Asia/Shanghai date +'%y.%m.%d-%H.%M.%S')"
+          cp "${sysupgrade[0]}" "output/immortalwrt-rtl9617c-pt1570-h10-ct-test-sysupgrade-${STAMP}.itb"
+          cp "${recovery[0]}" "output/immortalwrt-rtl9617c-pt1570-h10-ct-test-recovery-${STAMP}.itb"
+          for metadata in "$target"/profiles.json "$target"/*.manifest; do
+            [[ ! -f "$metadata" ]] || cp "$metadata" output/
+          done
+          printf 'commit=%s\nref=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_REF" "$GITHUB_RUN_ID" > output/build-info.txt
+          (cd output; files=(*); sha256sum -- "${files[@]}" > SHA256SUMS)
+          echo "stamp=${STAMP}" >> "$GITHUB_OUTPUT"
+          echo "=== firmware artifacts ==="
+          ls -lh output/
+          {
+            echo "### PT1570-H10-CT firmware ${STAMP}"
+            echo '```'
+            ls -lh output/
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-rtl9617c-pt1570-h10-ct-test-${{ steps.collect.outputs.stamp }}
+          path: output/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt1570-ct-test-build-failure
+          include-hidden-files: true
+          path: |
+            build.log
+            ci-diag.txt
+            .config
+            logs/
+          retention-days: 7
+          if-no-files-found: warn
