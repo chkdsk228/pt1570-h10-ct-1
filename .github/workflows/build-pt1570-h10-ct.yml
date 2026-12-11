@@ -96,7 +96,8 @@ jobs:
           rm -rf /tmp/vantage-src
           grep -q 'PKG_NAME:=luci-theme-vantage' package/luci-theme-vantage/Makefile
           grep -q 'PKG_NAME:=luci-app-vantage' package/luci-app-vantage/Makefile
-          echo "Vantage theme staged: $(grep -m1 PKG_VERSION package/luci-theme-vantage/Makefile)"
+          test -s package/luci-theme-vantage/po/zh_Hans/vantage-theme.po
+          test -s package/luci-app-vantage/po/zh_Hans/vantage.po
 
       - name: Restore compiler cache
         uses: actions/cache@v4
@@ -113,6 +114,22 @@ jobs:
           for symbol in TARGET_DEVICE_rtl9617c_generic_DEVICE_youhua_pt1570_h10_ct_2p5g TARGET_ROOTFS_INITRAMFS TARGET_ROOTFS_SQUASHFS; do
             grep -qx "CONFIG_$symbol=y" .config || { echo "Missing CONFIG_$symbol=y" >&2; exit 1; }
           done
+
+      - name: Embed Vantage zh-cn translations
+        run: |
+          set -euo pipefail
+          make package/feeds/luci/luci-base/host/compile V=s
+          PO2LMO="staging_dir/host/bin/po2lmo"
+          test -x "$PO2LMO"
+          mkdir -p package/luci-theme-vantage/root/usr/lib/lua/luci/i18n \
+                   package/luci-app-vantage/root/usr/lib/lua/luci/i18n
+          "$PO2LMO" package/luci-theme-vantage/po/zh_Hans/vantage-theme.po \
+                    package/luci-theme-vantage/root/usr/lib/lua/luci/i18n/vantage-theme.zh-cn.lmo
+          "$PO2LMO" package/luci-app-vantage/po/zh_Hans/vantage.po \
+                    package/luci-app-vantage/root/usr/lib/lua/luci/i18n/vantage.zh-cn.lmo
+          test -s package/luci-theme-vantage/root/usr/lib/lua/luci/i18n/vantage-theme.zh-cn.lmo
+          test -s package/luci-app-vantage/root/usr/lib/lua/luci/i18n/vantage.zh-cn.lmo
+          echo "Vantage zh-cn catalogs staged inside the firmware packages."
 
       - name: Download package sources
         run: make download -j8 || make download -j1 V=s
@@ -145,57 +162,6 @@ jobs:
             cat ci-diag.txt >&2
             exit 1
           }
-
-      - name: Build Vantage zh-cn language packs
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p output
-          test -s package/luci-theme-vantage/po/zh_Hans/vantage-theme.po
-          test -s package/luci-app-vantage/po/zh_Hans/vantage.po
-
-          if ! make -j"$(nproc)" package/luci-theme-vantage/install \
-                           package/luci-app-vantage/install V=s \
-                           > vantage-i18n-build.log 2>&1; then
-            echo "WARNING: package install targets failed; checking for APKs and preparing the po2lmo fallback."
-            tail -40 vantage-i18n-build.log
-          fi
-
-          mapfile -t theme_packages < <(find bin -type f \
-            \( -name 'luci-i18n-vantage-theme*.apk' -o -name 'luci-i18n-vantage-theme*.ipk' \) 2>/dev/null)
-          mapfile -t app_packages < <(find bin -type f \
-            \( -name 'luci-i18n-vantage-zh-cn*.apk' -o -name 'luci-i18n-vantage-zh-cn*.ipk' \) 2>/dev/null)
-          ((${#theme_packages[@]} == 0)) || cp -v "${theme_packages[@]}" output/
-          ((${#app_packages[@]} == 0)) || cp -v "${app_packages[@]}" output/
-
-          if ((${#theme_packages[@]} == 0 || ${#app_packages[@]} == 0)); then
-            echo "One or more Vantage language package archives are missing; generating the missing catalogs with po2lmo."
-            PO2LMO="staging_dir/host/bin/po2lmo"
-            if [ ! -x "$PO2LMO" ]; then
-              PO2LMO="$(command -v po2lmo || true)"
-            fi
-            if [ -z "$PO2LMO" ] || [ ! -x "$PO2LMO" ]; then
-              echo "ERROR: po2lmo is unavailable; cannot build Vantage translations." >&2
-              exit 1
-            fi
-            if ((${#theme_packages[@]} == 0)); then
-              "$PO2LMO" package/luci-theme-vantage/po/zh_Hans/vantage-theme.po \
-                        output/vantage-theme.zh-cn.lmo
-            fi
-            if ((${#app_packages[@]} == 0)); then
-              "$PO2LMO" package/luci-app-vantage/po/zh_Hans/vantage.po \
-                        output/vantage.zh-cn.lmo
-            fi
-          fi
-
-          shopt -s nullglob
-          theme_outputs=(output/luci-i18n-vantage-theme*.apk output/luci-i18n-vantage-theme*.ipk output/vantage-theme.zh-cn.lmo)
-          app_outputs=(output/luci-i18n-vantage-zh-cn*.apk output/luci-i18n-vantage-zh-cn*.ipk output/vantage.zh-cn.lmo)
-          if ((${#theme_outputs[@]} == 0 || ${#app_outputs[@]} == 0)); then
-            echo "ERROR: both Vantage Chinese language catalogs must be produced." >&2
-            exit 1
-          fi
-          ls -lh output/ | grep -E 'luci-i18n-vantage|\.lmo$'
 
       - name: Collect firmware
         id: collect
