@@ -119,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           make package/feeds/luci/luci-base/host/compile V=s
-          PO2LMO="staging_dir/host/bin/po2lmo"
+          PO2LMO="staging_dir/hostpkg/bin/po2lmo"
           test -x "$PO2LMO"
           mkdir -p package/luci-theme-vantage/root/usr/lib/lua/luci/i18n \
                    package/luci-app-vantage/root/usr/lib/lua/luci/i18n
