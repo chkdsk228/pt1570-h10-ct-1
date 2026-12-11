@@ -20,7 +20,8 @@ define Device/Default
 endef
 
 # Core RTL9617C platform packages (PON/PE hardware control & IPTV multicast proxy).
-# Optional LuCI apps, themes, translations, debug tools, and proxy kmods belong in .config.
+# Board-specific LuCI apps, themes, translations, and utilities are listed in
+# each device profile.
 RTL9617C_COMMON_PACKAGES := \
 	omcproxy rtl9617c-pon-control rtl9617c-pe-offload
 
@@ -70,7 +71,14 @@ define Device/youhua_pt1570_h10_ct_2p5g
   DEVICE_VARIANT := 2.5G
   SUPPORTED_DEVICES := youhua,pt1570-h10-ct-2p5g
   DEVICE_DTS := rtl9617c-pt1570-h10-ct-2p5g
-  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) $(RTL9617C_WIFI_PACKAGES)
+  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) $(RTL9617C_WIFI_PACKAGES) \
+	luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 luci-app-rtl9617c-pe \
+	luci-theme-vantage luci-app-vantage kmod-gpio-button-hotplug \
+	luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn \
+	luci-i18n-package-manager-zh-cn luci-i18n-rtl9617c-pon-zh-cn \
+	luci-i18n-rtl9617c-qos-v2-zh-cn luci-i18n-rtl9617c-pe-zh-cn \
+	luci-mod-system uhttpd uhttpd-mod-ubus iperf3 ethtool ip-full tc curl \
+	htop openssl-util mtr-nojson socat conntrack
 endef
 TARGET_DEVICES += youhua_pt1570_h10_ct_2p5g
 

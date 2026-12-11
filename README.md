@@ -7,6 +7,30 @@ Compared to upstream, we allow to use (non-upstreamable) modifications/hacks to 
 
 Default login address: http://192.168.1.1 or http://immortalwrt.lan, username: __root__, password: _none_.
 
+## PT1570-H10-CT test build
+
+The CT test image includes the Vantage theme and dashboard, RTL9617C PON/QoS/PE LuCI applications and Chinese translations, Wi-Fi support, and common network diagnostics. The two Vantage Chinese catalogs are built separately from the firmware and attached to the GitHub Actions artifact as `.apk` packages (or `.lmo` files if package archive generation is unavailable).
+
+### Install Vantage Chinese language packs
+
+Download and extract the build artifact, then install any included APKs:
+
+```sh
+scp luci-i18n-vantage*.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+apk add --allow-untrusted /tmp/luci-i18n-vantage*.apk
+```
+
+If the artifact contains `.lmo` files instead, copy them into LuCI's translation directory:
+
+```sh
+scp vantage.zh-cn.lmo vantage-theme.zh-cn.lmo root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+cp /tmp/vantage.zh-cn.lmo /tmp/vantage-theme.zh-cn.lmo /usr/lib/lua/luci/i18n/
+```
+
+Refresh the browser after installation. A sysupgrade recreates the root filesystem, so reinstall the language packs after upgrading.
+
 ## Download
 Built firmware images are available for many architectures and come with a package selection to be used as WiFi home router. To quickly find a factory image usable to migrate from a vendor stock firmware to ImmortalWrt, try the *Firmware Selector*.
 
